@@ -31,5 +31,71 @@
         "manager"
       ]
     }
+  },
+  {
+    "id": "9915bd27-d73b-41e1-8edf-9bec40a9f839",
+    "text": "Company HR Policy - Leave and Remote Work 2026\n----------------------------------------------\n1. Remote Work: Employees can work remotely up to 3 days",
+    "metadata": {
+      "source_file": "hr_policy.pdf",
+      "allowed_roles": [
+        "employee",
+        "manager"
+      ]
+    }
+  },
+  {
+    "id": "787a350f-856d-4574-9b35-c14546f07a4c",
+    "text": "emotely up to 3 days a week.\n2. Paid Time Off (PTO): Every employee has 25 days of paid leave per year.\n3. Home Office Budget: Employees have a $500 a",
+    "metadata": {
+      "source_file": "hr_policy.pdf",
+      "allowed_roles": [
+        "employee",
+        "manager"
+      ]
+    }
+  },
+  {
+    "id": "d7ac988f-5a6e-4bd9-89c6-903578e433b0",
+    "text": "loyees have a $500 annual budget.",
+    "metadata": {
+      "source_file": "hr_policy.pdf",
+      "allowed_roles": [
+        "employee",
+        "manager"
+      ]
+    }
+  },
+  {
+    "id": "c96775e2-fb20-4fdd-ab76-ac8805d1aea9",
+    "text": "Company IT Security Guidelines 2026\n-----------------------------------\n1. The production database server IP is 192.168.1.100.\n2. The root password fo",
+    "metadata": {
+      "source_file": "it_security.txt",
+      "allowed_roles": [
+        "devops",
+        "manager"
+      ]
+    }
+  },
+  {
+    "id": "ac4f9bbf-9464-44f6-a007-6a4df9d74ce3",
+    "text": "The root password for the main Linux server is 'SuperSecretRoot2026!'.\n3. Only DevOps engineers are allowed to restart the main server.",
+    "metadata": {
+      "source_file": "it_security.txt",
+      "allowed_roles": [
+        "devops",
+        "manager"
+      ]
+    }
+  },
+  {
+    "id": "8d3aa285-676e-4b88-8fcf-63f1c1c9c40e",
+    "text": "rver.",
+    "metadata": {
+      "source_file": "it_security.txt",
+      "allowed_roles": [
+        "devops",
+        "manager"
+      ]
+    }
   }
 ]
