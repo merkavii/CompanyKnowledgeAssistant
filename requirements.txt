@@ -12,5 +12,7 @@ pydantic==2.6.0
 fastapi==0.110.0 
 uvicorn==0.27.1
 pypdf==4.1.0
+pillow==12.0.0
+pytesseract==0.3.13
 requests==2.31.0
-streamlit==1.32.0
+streamlit==1.59.2

@@ -1,12 +1,15 @@
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form
 from pydantic import BaseModel, Field
 from typing import List
-import shutil
 import os
-from pypdf import PdfReader
+import shutil
+from fastapi.middleware.cors import CORSMiddleware
 from src.core.models import Document, DocumentMetadata
 from src.document_processor.chunker import TextChunker
-from src.retrieval.embedder import DocumentEmbedder
+from src.document_processor.extractor import (
+    SUPPORTED_EXTENSIONS,
+    extract_text_from_file,
+)
 from src.retrieval.vector_store import LocalPersistentVectorStore
 from src.generation.generator import AnswerGenerator
 
@@ -14,6 +17,14 @@ app = FastAPI(
     title="Company Knowledge Assistant API",
     description="Enterprise RAG System with RBAC, Citations, and Document Ingestion",
     version="1.1.0"
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # برای محیط توسعه همه را باز می‌گذاریم
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 # نمونه‌سازی سراسری اجزا
@@ -25,6 +36,7 @@ chunker = None
 @app.on_event("startup")
 def startup_event():
     global embedder, vector_store, generator, chunker
+    from src.retrieval.embedder import DocumentEmbedder
     print("Initializing RAG components for FastAPI...")
     embedder = DocumentEmbedder()
     vector_store = LocalPersistentVectorStore()
@@ -61,64 +73,75 @@ def ask_question(request: QueryRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-# جدید: مسیر آپلود و پردازش اسناد جدید (Document Ingestion Endpoint)
+# جدید: مسیر آپلود و پردازش اسناد جدید (Document & Image Ingestion Endpoint)
 @app.post("/ingest")
 def ingest_document(
     file: UploadFile = File(...),
     allowed_roles: str = Form("employee,manager", description="Comma-separated roles, e.g. employee,devops")
 ):
     try:
+        safe_filename = os.path.basename(file.filename or "")
+        if not safe_filename:
+            raise HTTPException(status_code=400, detail="Filename is required.")
+
+        file_extension = os.path.splitext(safe_filename)[1].lower()
+        if file_extension not in SUPPORTED_EXTENSIONS:
+            supported_str = ", ".join(sorted(SUPPORTED_EXTENSIONS))
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported file format. Supported formats: {supported_str}",
+            )
+
         os.makedirs("data/uploads", exist_ok=True)
-        file_path = os.path.join("data/uploads", file.filename)
-        
+        file_path = os.path.join("data/uploads", safe_filename)
+
         with open(file_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
-            
-        # استخراج متن بر اساس پسوند فایل (PDF یا TXT)
-        content = ""
-        file_extension = os.path.splitext(file.filename)[1].lower()
-        
-        if file_extension == ".pdf":
-            reader = PdfReader(file_path)
-            for page in reader.pages:
-                text = page.extract_text()
-                if text:
-                    content += text + "\n"
-        elif file_extension == ".txt":
-            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                content = f.read()
-        else:
-            raise HTTPException(status_code=400, detail="Unsupported file format. Only .txt and .pdf are allowed.")
-            
+
+        # استخراج متن از فایل (TXT، PDF متنی/اسکن‌شده، یا تصویر با OCR)
+        try:
+            content = extract_text_from_file(file_path)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         if not content.strip():
-            raise HTTPException(status_code=400, detail="Uploaded file is empty or text could not be extracted.")
-            
+            raise HTTPException(
+                status_code=400,
+                detail="Uploaded file is empty or text could not be extracted.",
+            )
+
         # ساخت آبجکت Document و متادیتا
-        roles_list = [role.strip() for role in allowed_roles.split(",")]
+        roles_list = [role.strip() for role in allowed_roles.split(",") if role.strip()]
+        if not roles_list:
+            roles_list = ["employee"]
+
         doc = Document(
             content=content,
             metadata=DocumentMetadata(
-                source_file=file.filename,
+                source_file=safe_filename,
                 allowed_roles=roles_list
             )
         )
-        
+
         # تکه‌تکه کردن (Chunking) و تولید بردار
         chunks = chunker.split_document(doc)
         chunk_texts = [chunk.text for chunk in chunks]
         embeddings = embedder.embed_batch(chunk_texts)
-        
+
         # ذخیره در دیتابیس لوکال
         vector_store.add_chunks(chunks, embeddings)
-        
+
         return {
             "status": "success",
-            "filename": file.filename,
+            "filename": safe_filename,
             "file_type": file_extension,
             "chunks_created": len(chunks),
+            "extracted_chars": len(content),
             "assigned_roles": roles_list
         }
-        
+
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 @app.get("/health")
