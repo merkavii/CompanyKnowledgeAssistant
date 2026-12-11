@@ -1,25 +1,62 @@
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import hashlib
 import os
 from typing import Annotated, List, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from src.core.auth import (
+    DOCUMENT_WRITE_ROLES,
+    AuthenticatedUser,
+    authenticate_user,
+    create_access_token,
+    get_current_user,
+    require_any_role,
+    resolve_authorized_roles,
+)
 from src.core.models import Document, DocumentMetadata
+from src.core.settings import settings
 from src.document_processor.chunker import TextChunker
 from src.document_processor.extractor import (
     SUPPORTED_EXTENSIONS,
     extract_sections_from_file,
 )
 from src.generation.generator import AnswerGenerator
-from src.retrieval.vector_store import LocalPersistentVectorStore
+from src.retrieval.vector_store import create_vector_store
+
+# نمونه‌سازی سراسری اجزا
+embedder = None
+vector_store = None
+generator = None
+chunker = None
+
+
+def init_rag_components():
+    global embedder, vector_store, generator, chunker
+    from src.retrieval.embedder import DocumentEmbedder
+
+    print("Initializing RAG components for FastAPI...")
+    embedder = DocumentEmbedder()
+    vector_store = create_vector_store()
+    generator = AnswerGenerator()
+    chunker = TextChunker(chunk_size=500, chunk_overlap=80)
+    print(f"FastAPI RAG Backend is ready ({settings.VECTOR_STORE_BACKEND} store)!")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_rag_components()
+    yield
+
 
 app = FastAPI(
     title="Company Knowledge Assistant API",
-    description="Enterprise RAG System with RBAC, Citations, and Document Ingestion",
-    version="1.2.0",
+    description="Enterprise RAG System with JWT RBAC, Citations, and Document Ingestion",
+    version="1.3.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -30,30 +67,26 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# نمونه‌سازی سراسری اجزا
-embedder = None
-vector_store = None
-generator = None
-chunker = None
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., description="Username")
+    password: str = Field(..., description="Password")
 
 
-@app.on_event("startup")
-def startup_event():
-    global embedder, vector_store, generator, chunker
-    from src.retrieval.embedder import DocumentEmbedder
-
-    print("Initializing RAG components for FastAPI...")
-    embedder = DocumentEmbedder()
-    vector_store = LocalPersistentVectorStore()
-    generator = AnswerGenerator()
-    chunker = TextChunker(chunk_size=500, chunk_overlap=80)
-    print("FastAPI RAG Backend is ready with Ingestion Pipeline!")
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    username: str
+    roles: List[str]
+    full_name: str = ""
 
 
-# مدل‌های ورودی و خروجی برای بخش پرسش
 class QueryRequest(BaseModel):
     query: str = Field(..., description="The user question")
-    user_roles: List[str] = Field(default=["employee"], description="User roles for RBAC")
+    user_roles: Optional[List[str]] = Field(
+        default=None,
+        description="Optional subset of the authenticated user's roles",
+    )
     top_k: int = Field(default=2, description="Number of chunks to retrieve")
 
 
@@ -68,14 +101,47 @@ class QueryResponse(BaseModel):
     citations: List[CitationItem] = Field(default_factory=list)
 
 
+@app.post("/auth/login", response_model=TokenResponse)
+def login(request: LoginRequest):
+    user = authenticate_user(request.username, request.password)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    token = create_access_token(
+        username=user.username,
+        roles=user.roles,
+        full_name=user.full_name,
+    )
+    return TokenResponse(
+        access_token=token,
+        username=user.username,
+        roles=user.roles,
+        full_name=user.full_name,
+    )
+
+
+@app.get("/auth/me", response_model=AuthenticatedUser)
+def get_me(current_user: AuthenticatedUser = Depends(get_current_user)):
+    return current_user
+
+
 @app.post("/ask", response_model=QueryResponse)
-def ask_question(request: QueryRequest):
+def ask_question(
+    request: QueryRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    effective_roles = resolve_authorized_roles(current_user, request.user_roles)
+
     try:
         query_emb = embedder.embed_text(request.query)
         retrieved_results = vector_store.search(
             query_embedding=query_emb,
             top_k=request.top_k,
-            allowed_roles=request.user_roles,
+            allowed_roles=effective_roles,
             score_threshold=0.3,
         )
 
@@ -97,6 +163,8 @@ def ask_question(request: QueryRequest):
         answer = generator.generate_answer(request.query, chunks)
 
         return QueryResponse(answer=answer, sources=sources, citations=citations)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -112,6 +180,7 @@ def ingest_document(
         bool,
         Form(description="Replace existing chunks if a document with the same filename exists"),
     ] = False,
+    current_user: AuthenticatedUser = Depends(require_any_role(DOCUMENT_WRITE_ROLES)),
 ):
     try:
         safe_filename = os.path.basename(file.filename or "")
@@ -209,6 +278,7 @@ def ingest_document(
             "pages_processed": len(docs),
             "content_hash": content_hash,
             "assigned_roles": roles_list,
+            "uploaded_by": current_user.username,
         }
 
     except HTTPException:
@@ -218,17 +288,30 @@ def ingest_document(
 
 
 @app.get("/documents")
-def list_documents():
-    documents = vector_store.list_documents()
+def list_documents(current_user: AuthenticatedUser = Depends(get_current_user)):
+    all_documents = vector_store.list_documents()
+    if "admin" in current_user.roles:
+        visible_documents = all_documents
+    else:
+        user_roles_set = set(current_user.roles)
+        visible_documents = [
+            doc
+            for doc in all_documents
+            if any(role in user_roles_set for role in doc.get("allowed_roles", []))
+        ]
+
     return {
-        "documents": documents,
-        "total_documents": len(documents),
-        "total_chunks": len(vector_store.chunks),
+        "documents": visible_documents,
+        "total_documents": len(visible_documents),
+        "total_chunks": sum(doc["chunk_count"] for doc in visible_documents),
     }
 
 
 @app.delete("/documents/{filename}")
-def delete_document(filename: str):
+def delete_document(
+    filename: str,
+    current_user: AuthenticatedUser = Depends(require_any_role(DOCUMENT_WRITE_ROLES)),
+):
     safe_filename = os.path.basename(filename)
     if not safe_filename:
         raise HTTPException(status_code=400, detail="Filename is required.")
@@ -245,9 +328,14 @@ def delete_document(filename: str):
         "status": "deleted",
         "filename": safe_filename,
         "chunks_deleted": deleted_chunks,
+        "deleted_by": current_user.username,
     }
 
 
 @app.get("/health")
 def health_check():
-    return {"status": "healthy", "service": "company-knowledge-assistant"}
+    return {
+        "status": "healthy",
+        "service": "company-knowledge-assistant",
+        "vector_store_backend": settings.VECTOR_STORE_BACKEND,
+    }

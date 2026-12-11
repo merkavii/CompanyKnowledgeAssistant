@@ -9,6 +9,7 @@ import pytest
 from starlette.datastructures import UploadFile
 
 import src.api.main as api_main
+from src.core.auth import AuthenticatedUser
 from src.document_processor.chunker import TextChunker
 from src.document_processor.extractor import extract_text_from_file
 from src.retrieval.vector_store import LocalPersistentVectorStore
@@ -119,10 +120,16 @@ def test_ingest_endpoint_pdf_and_image(tmp_path: Path, monkeypatch):
     img_path = tmp_path / "test_badge.png"
     _create_text_image(img_path, "OFFICE GATE CODE 9876")
 
+    manager_user = AuthenticatedUser(username="manager", roles=["employee", "manager"])
+
     # 1. Upload PDF
     with open(pdf_path, "rb") as f:
         pdf_upload = UploadFile(filename="test_policy.pdf", file=BytesIO(f.read()))
-        pdf_json = api_main.ingest_document(file=pdf_upload, allowed_roles="employee,manager")
+        pdf_json = api_main.ingest_document(
+            file=pdf_upload,
+            allowed_roles="employee,manager",
+            current_user=manager_user,
+        )
     assert pdf_json["status"] == "success"
     assert pdf_json["file_type"] == ".pdf"
     assert pdf_json["chunks_created"] >= 1
@@ -131,7 +138,11 @@ def test_ingest_endpoint_pdf_and_image(tmp_path: Path, monkeypatch):
     # 2. Upload Image
     with open(img_path, "rb") as f:
         img_upload = UploadFile(filename="test_badge.png", file=BytesIO(f.read()))
-        img_json = api_main.ingest_document(file=img_upload, allowed_roles="devops")
+        img_json = api_main.ingest_document(
+            file=img_upload,
+            allowed_roles="devops",
+            current_user=manager_user,
+        )
     assert img_json["status"] == "success"
     assert img_json["file_type"] == ".png"
     assert img_json["chunks_created"] >= 1
@@ -141,5 +152,9 @@ def test_ingest_endpoint_pdf_and_image(tmp_path: Path, monkeypatch):
     # 3. Unsupported extension raises HTTP 400 (not 500)
     bad_upload = UploadFile(filename="malware.exe", file=BytesIO(b"binary"))
     with pytest.raises(HTTPException) as exc_info:
-        api_main.ingest_document(file=bad_upload, allowed_roles="employee")
+        api_main.ingest_document(
+            file=bad_upload,
+            allowed_roles="employee",
+            current_user=manager_user,
+        )
     assert exc_info.value.status_code == 400

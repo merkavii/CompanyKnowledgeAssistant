@@ -3,6 +3,7 @@ import os
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from src.core.models import Chunk
+from src.core.settings import settings
 
 
 class LocalPersistentVectorStore:
@@ -31,6 +32,9 @@ class LocalPersistentVectorStore:
             else:
                 self.embeddings = loaded_embeddings
             print(f"✅ Loaded {len(self.chunks)} chunks from local disk ({self.storage_dir}).")
+
+    def count_chunks(self) -> int:
+        return len(self.chunks)
 
     def _save_to_disk(self):
         with open(self.chunks_file, "w", encoding="utf-8") as f:
@@ -155,3 +159,12 @@ class LocalPersistentVectorStore:
                 break
 
         return results
+
+
+def create_vector_store():
+    """Instantiate the configured vector store backend ('local' or 'pgvector')."""
+    if settings.VECTOR_STORE_BACKEND == "pgvector":
+        from src.retrieval.pg_vector_store import PgVectorStore
+
+        return PgVectorStore()
+    return LocalPersistentVectorStore()

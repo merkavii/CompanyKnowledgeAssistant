@@ -10,6 +10,7 @@ import pytest
 from starlette.datastructures import UploadFile
 
 import src.api.main as api_main
+from src.core.auth import AuthenticatedUser
 from src.core.models import Document, DocumentMetadata
 from src.document_processor.chunker import TextChunker
 from src.document_processor.extractor import extract_sections_from_file
@@ -134,11 +135,14 @@ def test_ingest_deduplication_replace_list_and_delete(tmp_path: Path, monkeypatc
     )
     pdf_bytes = pdf_path.read_bytes()
 
+    manager_user = AuthenticatedUser(username="manager", roles=["employee", "manager"])
+
     # 1. Initial ingest
     res1 = api_main.ingest_document(
         file=UploadFile(filename="guide.pdf", file=BytesIO(pdf_bytes)),
         allowed_roles="employee,manager",
         replace_existing=False,
+        current_user=manager_user,
     )
     assert res1["status"] == "success"
     assert res1["pages_processed"] == 2
@@ -150,6 +154,7 @@ def test_ingest_deduplication_replace_list_and_delete(tmp_path: Path, monkeypatc
             file=UploadFile(filename="guide.pdf", file=BytesIO(pdf_bytes)),
             allowed_roles="employee",
             replace_existing=False,
+            current_user=manager_user,
         )
     assert exc_dup_name.value.status_code == 409
 
@@ -159,6 +164,7 @@ def test_ingest_deduplication_replace_list_and_delete(tmp_path: Path, monkeypatc
             file=UploadFile(filename="guide_copy.pdf", file=BytesIO(pdf_bytes)),
             allowed_roles="employee",
             replace_existing=False,
+            current_user=manager_user,
         )
     assert exc_dup_hash.value.status_code == 409
 
@@ -169,13 +175,14 @@ def test_ingest_deduplication_replace_list_and_delete(tmp_path: Path, monkeypatc
         file=UploadFile(filename="guide.pdf", file=BytesIO(updated_pdf.read_bytes())),
         allowed_roles="manager",
         replace_existing=True,
+        current_user=manager_user,
     )
     assert res_replace["status"] == "success"
     assert res_replace["replaced_chunks"] == res1["chunks_created"]
     assert res_replace["pages_processed"] == 1
 
-    # 5. List documents
-    docs_res = api_main.list_documents()
+    # 5. List documents (filtered by user roles)
+    docs_res = api_main.list_documents(current_user=manager_user)
     assert docs_res["total_documents"] == 1
     doc_entry = docs_res["documents"][0]
     assert doc_entry["source_file"] == "guide.pdf"
@@ -184,7 +191,8 @@ def test_ingest_deduplication_replace_list_and_delete(tmp_path: Path, monkeypatc
 
     # 6. Ask returns page-level citation
     ask_res = api_main.ask_question(
-        api_main.QueryRequest(query="What is the policy?", user_roles=["manager"], top_k=2)
+        api_main.QueryRequest(query="What is the policy?", user_roles=["manager"], top_k=2),
+        current_user=manager_user,
     )
     assert ask_res.sources == ["guide.pdf"]
     assert len(ask_res.citations) == 1
@@ -192,13 +200,13 @@ def test_ingest_deduplication_replace_list_and_delete(tmp_path: Path, monkeypatc
     assert ask_res.citations[0].page_number == 1
 
     # 7. Delete document removes vector chunks and uploaded file
-    del_res = api_main.delete_document("guide.pdf")
+    del_res = api_main.delete_document("guide.pdf", current_user=manager_user)
     assert del_res["status"] == "deleted"
     assert del_res["chunks_deleted"] == res_replace["chunks_created"]
     assert not os.path.exists(tmp_path / "data" / "uploads" / "guide.pdf")
-    assert api_main.list_documents()["total_documents"] == 0
+    assert api_main.list_documents(current_user=manager_user)["total_documents"] == 0
 
     # 8. Deleting non-existent document -> HTTP 404
     with pytest.raises(HTTPException) as exc_missing:
-        api_main.delete_document("guide.pdf")
+        api_main.delete_document("guide.pdf", current_user=manager_user)
     assert exc_missing.value.status_code == 404
