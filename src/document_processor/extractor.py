@@ -1,7 +1,8 @@
+from dataclasses import dataclass
 from io import BytesIO
 import os
 import shutil
-from typing import Optional
+from typing import List, Optional
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pypdf import PdfReader
@@ -14,6 +15,14 @@ SUPPORTED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff",
 SUPPORTED_EXTENSIONS = (
     SUPPORTED_TEXT_EXTENSIONS | SUPPORTED_PDF_EXTENSIONS | SUPPORTED_IMAGE_EXTENSIONS
 )
+
+
+@dataclass
+class ExtractedSection:
+    """Represents extracted text and optional 1-based page number from a file."""
+
+    text: str
+    page_number: Optional[int] = None
 
 
 def _configure_tesseract() -> None:
@@ -66,21 +75,19 @@ def extract_text_from_image(file_path: str) -> str:
         raise ValueError("Uploaded file is not a valid or readable image.") from exc
 
 
-def extract_text_from_pdf(file_path: str) -> str:
-    """Extract text from a PDF, falling back to OCR on embedded images for scanned PDFs."""
+def extract_sections_from_pdf(file_path: str) -> List[ExtractedSection]:
+    """Extract text per page from a PDF, falling back to OCR on embedded images per page."""
     reader = PdfReader(file_path)
-    text_parts = []
-    for page in reader.pages:
-        page_text = page.extract_text()
-        if page_text and page_text.strip():
-            text_parts.append(page_text.strip())
+    sections: List[ExtractedSection] = []
 
-    if text_parts:
-        return "\n".join(text_parts)
+    for page_idx, page in enumerate(reader.pages, start=1):
+        page_text = (page.extract_text() or "").strip()
+        if page_text:
+            sections.append(ExtractedSection(text=page_text, page_number=page_idx))
+            continue
 
-    # Fallback for image-only / scanned PDFs
-    ocr_parts = []
-    for page in reader.pages:
+        # Per-page fallback for scanned / image-only pages
+        ocr_parts: List[str] = []
         for image_file in getattr(page, "images", []):
             try:
                 with Image.open(BytesIO(image_file.data)) as img:
@@ -90,24 +97,41 @@ def extract_text_from_pdf(file_path: str) -> str:
             except Exception:
                 continue
 
-    return "\n".join(ocr_parts)
+        if ocr_parts:
+            sections.append(
+                ExtractedSection(text="\n".join(ocr_parts), page_number=page_idx)
+            )
+
+    return sections
 
 
-def extract_text_from_file(file_path: str) -> str:
-    """Extract text content from a supported TXT, PDF, or image file."""
+def extract_text_from_pdf(file_path: str) -> str:
+    """Extract combined text from all pages of a PDF."""
+    return "\n".join(section.text for section in extract_sections_from_pdf(file_path))
+
+
+def extract_sections_from_file(file_path: str) -> List[ExtractedSection]:
+    """Extract structured sections (with optional page numbers) from TXT, PDF, or image."""
     file_extension = os.path.splitext(file_path)[1].lower()
 
     if file_extension in SUPPORTED_TEXT_EXTENSIONS:
         with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-            return f.read()
+            content = f.read().strip()
+        return [ExtractedSection(text=content)] if content else []
 
     if file_extension in SUPPORTED_PDF_EXTENSIONS:
-        return extract_text_from_pdf(file_path)
+        return extract_sections_from_pdf(file_path)
 
     if file_extension in SUPPORTED_IMAGE_EXTENSIONS:
-        return extract_text_from_image(file_path)
+        content = extract_text_from_image(file_path).strip()
+        return [ExtractedSection(text=content)] if content else []
 
     supported_list = ", ".join(sorted(SUPPORTED_EXTENSIONS))
     raise ValueError(
         f"Unsupported file format '{file_extension}'. Supported formats: {supported_list}"
     )
+
+
+def extract_text_from_file(file_path: str) -> str:
+    """Extract plain text content from a supported TXT, PDF, or image file."""
+    return "\n".join(section.text for section in extract_sections_from_file(file_path))

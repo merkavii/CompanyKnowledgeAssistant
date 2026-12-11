@@ -19,8 +19,11 @@ class AnswerGenerator:
 
         # ساخت ساختار متنی از قطعات بازیابی‌شده به همراه نام فایل برای ارجاع‌دهی
         context_parts = []
-        for i, chunk in enumerate(retrieved_chunks):
-            context_parts.append(f"--- Document: {chunk.metadata.source_file} ---\n{chunk.text}\n")
+        for chunk in retrieved_chunks:
+            source_label = chunk.metadata.source_file
+            if chunk.metadata.page_number is not None:
+                source_label = f"{source_label} (page {chunk.metadata.page_number})"
+            context_parts.append(f"--- Document: {source_label} ---\n{chunk.text}\n")
         
         context_text = "\n".join(context_parts)
 
